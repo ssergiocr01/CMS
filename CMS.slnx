@@ -1,10 +1,10 @@
 <Solution>
   <Folder Name="/src/">
-    <Project Path="CMS.Database/CMS.Database.sqlproj" Id="f6f91626-5baa-4f97-9f9d-b68f623ed40e">
+    <Project Path="src/CMS.Application/CMS.Application.csproj" />
+    <Project Path="src/CMS.Database/CMS.Database.sqlproj" Id="f6f91626-5baa-4f97-9f9d-b68f623ed40e">
       <Build />
       <Deploy />
     </Project>
-    <Project Path="src/CMS.Application/CMS.Application.csproj" />
     <Project Path="src/CMS.Domain/CMS.Domain.csproj" />
     <Project Path="src/CMS.Infrastructure/CMS.Infrastructure.csproj" />
     <Project Path="src/CMS.Web/CMS.Web.csproj" />

@@ -480,3 +480,6 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+# Perfiles de publicación de la base de datos (no contienen contraseñas)
+!**/CMS.Database/*.publish.xml
