@@ -1,7 +1,16 @@
+using CMS.Application;
+using CMS.Infrastructure;
+
 var builder = WebApplication.CreateBuilder(args);
 
 // Add services to the container.
 builder.Services.AddControllersWithViews();
+
+var connectionString = builder.Configuration.GetConnectionString("CmsDb")
+    ?? throw new InvalidOperationException("Falta la cadena de conexión 'CmsDb'.");
+
+builder.Services.AddAplication();
+builder.Services.AddInfrastructureAsync(connectionString);
 
 var app = builder.Build();
 
