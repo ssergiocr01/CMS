@@ -9,8 +9,8 @@ builder.Services.AddControllersWithViews();
 var connectionString = builder.Configuration.GetConnectionString("CmsDb")
     ?? throw new InvalidOperationException("Falta la cadena de conexión 'CmsDb'.");
 
-builder.Services.AddAplication();
-builder.Services.AddInfrastructureAsync(connectionString);
+builder.Services.AddApplication();
+builder.Services.AddInfrastructure(connectionString);
 
 var app = builder.Build();
 

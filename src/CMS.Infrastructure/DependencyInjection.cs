@@ -6,7 +6,7 @@ namespace CMS.Infrastructure
 {
     public static class DependencyInjection
     {
-        public static IServiceCollection AddInfrastructureAsync(this IServiceCollection services, string connectionString)
+        public static IServiceCollection AddInfrastructure(this IServiceCollection services, string connectionString)
         {
             services.AddScoped(_ => new DbSession(connectionString));
             services.AddScoped<IUnitOfWork, UnitOfWork>();
