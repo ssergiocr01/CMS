@@ -1,0 +1,41 @@
+{
+  "version": "3.0",
+  "defaultProvider": "jsdelivr",
+  "libraries": [
+    {
+      "library": "admin-lte@4.10.5",
+      "destination": "wwwroot/lib/admin-lte/",
+      "files": [
+        "dist/css/adminlte.min.css",
+        "dist/css/adminlte.min.css.map",
+        "dist/js/adminlte.min.js",
+        "dist/js/adminlte.min.js.map"
+      ]
+    },
+    {
+      "library": "bootstrap@5.3.9",
+      "destination": "wwwroot/lib/bootstrap/",
+      "files": [
+        "dist/js/bootstrap.bundle.min.js",
+        "dist/js/bootstrap.bundle.min.js.map"
+      ]
+    },
+    {
+      "library": "bootstrap-icons@1.13.2",
+      "destination": "wwwroot/lib/bootstrap-icons/",
+      "files": [
+        "font/bootstrap-icons.min.css",
+        "font/fonts/bootstrap-icons.woff",
+        "font/fonts/bootstrap-icons.woff2"
+      ]
+    },
+    {
+      "library": "overlayscrollbars@2.17.1",
+      "destination": "wwwroot/lib/overlayscrollbars/",
+      "files": [
+        "styles/overlayscrollbars.css",
+        "browser/overlayscrollbars.browser.es6.min.js"
+      ]
+    }
+  ]
+}

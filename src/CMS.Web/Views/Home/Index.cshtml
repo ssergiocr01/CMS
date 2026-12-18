@@ -1,8 +1,51 @@
 ﻿@{
-    ViewData["Title"] = "Home Page";
+    ViewData["Title"] = "Panel de control";
 }
-
-<div class="text-center">
-    <h1 class="display-4">Welcome</h1>
-    <p>Learn about <a href="https://learn.microsoft.com/aspnet/core">building Web apps with ASP.NET Core</a>.</p>
+     
+@section Breadcrumb
+{
+    <li class="breadcrumb-item active" aria-current="page">Panel de control</li>
+}
+        
+<div class="row">
+    <div class="col-lg-3 col-6">
+        <div class="small-box text-bg-primary">
+            <div class="inner">
+                <h3>2</h3>
+                <p>Sitios</p>
+            </div> <i class="small-box-icon bi bi-globe2"></i>
+        </div>
+    </div>
+    <div class="col-lg-3 col-6">
+        <div class="small-box text-bg-success">
+            <div class="inner">
+                <h3>0</h3>
+                <p>Páginas</p>
+            </div> <i class="small-box-icon bi bi-file-earmark-text"></i>
+        </div>
+    </div>
+    <div class="col-lg-3 col-6">
+        <div class="small-box text-bg-warning">
+            <div class="inner">
+                <h3>0</h3>
+                <p>Artículos</p>
+            </div> <i class="small-box-icon bi bi-newspaper"></i>
+        </div>
+    </div>
+    <div class="col-lg-3 col-6">
+        <div class="small-box text-bg-danger">
+            <div class="inner">
+                <h3>0</h3>
+                <p>Usuarios</p>
+            </div> <i class="small-box-icon bi bi-people"></i>
+        </div>
+    </div>
+</div>
+<div class="card">
+    <div class="card-header">
+        <h3 class="card-title">Bienvenido</h3>
+    </div>
+    <div class="card-body"> Este es el panel de administración del CMS. Desde aquí se gestionarán los sitios, las
+        páginas, los artículos y la seguridad.
+    </div>
 </div>
