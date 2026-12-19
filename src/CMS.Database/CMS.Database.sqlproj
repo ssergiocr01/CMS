@@ -74,6 +74,23 @@
     <None Include="CMS.Database.Local.publish.xml" />
     <Build Include="Tablas\seg.Usuario.sql" />
     <Build Include="Tablas\seg.Rol.sql" />
+    <Build Include="Procedimientos\seg.usp_Usuario_Insertar.sql" />
+    <Build Include="Procedimientos\seg.usp_Usuario_Actualizar.sql" />
+    <Build Include="Procedimientos\seg.usp_Usuario_CambiarEstado.sql" />
+    <Build Include="Procedimientos\seg.usp_Usuario_ObtenerPorId.sql" />
+    <Build Include="Procedimientos\seg.usp_Usuario_ObtenerPorNombreUsuario.sql" />
+    <Build Include="Procedimientos\seg.usp_Usuario_ObtenerPorCorreo.sql" />
+    <Build Include="Procedimientos\seg.usp_UsuarioRol_Agregar.sql" />
+    <Build Include="Procedimientos\seg.usp_UsuarioRol_Quitar.sql" />
+    <Build Include="Procedimientos\seg.usp_UsuarioRol_ListarRoles.sql" />
+    <Build Include="Procedimientos\seg.usp_UsuarioRol_Existe.sql" />
+    <Build Include="Procedimientos\seg.usp_UsuarioRol_ListarUsuarios.sql" />
+    <Build Include="Procedimientos\seg.usp_Rol_Insertar.sql" />
+    <Build Include="Procedimientos\seg.usp_Rol_Actualizar.sql" />
+    <Build Include="Procedimientos\seg.usp_Rol_CambiarEstado.sql" />
+    <Build Include="Procedimientos\seg.usp_Rol_ObtenerPorId.sql" />
+    <Build Include="Procedimientos\seg.usp_Rol_ObtenerPorNombre.sql" />
+    <Build Include="Procedimientos\seg.usp_Rol_Listar.sql" />
   </ItemGroup>
   <ItemGroup>
     <PostDeploy Include="Scripts\Script.PostDeployment.sql" />
@@ -82,6 +99,6 @@
     <Build Include="Esquemas\seg.sql" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="Tablas\seg.UsuarioRol.sql" />
+    <Build Include="Tablas\seg.UsuarioRol.sql" />
   </ItemGroup>
 </Project>
