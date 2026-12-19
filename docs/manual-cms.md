@@ -2,7 +2,7 @@
 title: "Manual del proyecto CMS"
 subtitle: "Sistema Gestor de Contenido en ASP.NET Core MVC (.NET 10)"
 author: "Sergio Serrano Vargas"
-date: "Versión 0.15 · 18 de diciembre de 2026"
+date: "Versión 0.16 · 19 de diciembre de 2026"
 lang: es
 ---
 
@@ -1418,4 +1418,160 @@ Estas pruebas **protegen la arquitectura**. Si algún día alguien usa Dapper de
 
 Con esto se completa el **paso 1**: la solución en capas, el acceso a datos, la base de datos, el layout y las pruebas.
 
-Siguiente: paso 2, seguridad con ASP.NET Identity sobre Dapper.
+# 8. Paso 2: seguridad con ASP.NET Identity
+
+## 8.1 Qué es ASP.NET Identity y cómo lo usaremos
+
+**ASP.NET Identity** es el sistema de usuarios de .NET. Resuelve lo difícil de la seguridad: guarda las contraseñas con un **hash** seguro (nunca en texto), bloquea la cuenta tras varios intentos fallidos, gestiona roles y crea la cookie de sesión.
+
+Identity separa **la lógica** del **almacenamiento**:
+
+- La lógica la ponen clases como `UserManager<T>`, `RoleManager<T>` y `SignInManager<T>`.
+- El almacenamiento lo hacen los **stores** (`IUserStore`, `IRoleStore`…), que son interfaces.
+
+La plantilla habitual usa stores de Entity Framework. Nosotros **escribiremos los nuestros con Dapper y procedimientos almacenados**. Así seguimos la misma arquitectura del resto del proyecto, y se entiende qué hace Identity por dentro.
+
+## 8.2 Plan del paso 2
+
+| Parte | Contenido |
+|---|---|
+| **2.1** | Esquema `seg`: tablas de usuarios, roles y su relación, con los roles iniciales |
+| 2.2 | Procedimientos almacenados de usuarios y roles |
+| 2.3 | Entidades `Usuario` y `Rol`, y los stores de Identity con Dapper |
+| 2.4 | Login, logout, primer usuario administrador y protección del panel |
+| 2.5 | CRUD de usuarios: el patrón con DataTables, Mapster, FluentValidation y SweetAlert2 |
+
+## 8.3 Parte 2.1: diseño de las tablas
+
+Identity necesita guardar ciertos datos de cada usuario. Les damos nombres en español, y en la parte 2.3 los stores harán la traducción:
+
+| Columna | Para qué la usa Identity |
+|---|---|
+| `NombreUsuario` / `NombreUsuarioNormalizado` | Nombre de inicio de sesión. La versión normalizada (en mayúsculas) permite buscar sin distinguir mayúsculas y minúsculas |
+| `Correo` / `CorreoNormalizado` / `CorreoConfirmado` | Correo electrónico y si fue verificado |
+| `PasswordHash` | La contraseña transformada con un hash irreversible (PBKDF2). Nunca se guarda la contraseña |
+| `SecurityStamp` | Cambia cuando cambian las credenciales. Invalida las sesiones abiertas, por ejemplo al cambiar la contraseña |
+| `ConcurrencyStamp` | Detecta si dos personas editan el mismo registro a la vez |
+| `BloqueoHabilitado` / `FinBloqueo` / `IntentosFallidos` | Bloqueo temporal tras varios intentos de contraseña incorrecta |
+
+`NombreCompleto` y los campos de auditoría son nuestros.
+
+**Por qué columnas normalizadas.** Identity no busca "Sergio" sino "SERGIO". Con la restricción `UNIQUE` sobre la columna normalizada, la base impide que existan "sergio" y "Sergio" como usuarios distintos, y la búsqueda usa un índice.
+
+## 8.4 `Esquemas/seg.sql`
+
+En `CMS.Database`, carpeta `Esquemas`, agregar un nuevo elemento de tipo Esquema:
+
+```sql
+CREATE SCHEMA [seg]
+    AUTHORIZATION [dbo];
+```
+
+## 8.5 `Tablas/seg.Usuario.sql`
+
+```sql
+CREATE TABLE [seg].[Usuario]
+(
+    [Id]                       INT                IDENTITY (1, 1) NOT NULL,
+    [NombreUsuario]            NVARCHAR (256)     NOT NULL,
+    [NombreUsuarioNormalizado] NVARCHAR (256)     NOT NULL,
+    [Correo]                   NVARCHAR (256)     NOT NULL,
+    [CorreoNormalizado]        NVARCHAR (256)     NOT NULL,
+    [CorreoConfirmado]         BIT                NOT NULL CONSTRAINT [DF_Usuario_CorreoConfirmado] DEFAULT (0),
+    [NombreCompleto]           NVARCHAR (150)     NOT NULL,
+    [PasswordHash]             NVARCHAR (MAX)     NULL,
+    [SecurityStamp]            NVARCHAR (100)     NULL,
+    [ConcurrencyStamp]         NVARCHAR (100)     NULL,
+    [BloqueoHabilitado]        BIT                NOT NULL CONSTRAINT [DF_Usuario_BloqueoHabilitado] DEFAULT (1),
+    [FinBloqueo]               DATETIMEOFFSET (0) NULL,
+    [IntentosFallidos]         INT                NOT NULL CONSTRAINT [DF_Usuario_IntentosFallidos] DEFAULT (0),
+    [Activo]                   BIT                NOT NULL CONSTRAINT [DF_Usuario_Activo] DEFAULT (1),
+    [FechaCreacion]            DATETIME2 (0)      NOT NULL CONSTRAINT [DF_Usuario_FechaCreacion] DEFAULT (SYSUTCDATETIME()),
+    [CreadoPor]                NVARCHAR (256)     NULL,
+    [FechaModificacion]        DATETIME2 (0)      NULL,
+    [ModificadoPor]            NVARCHAR (256)     NULL,
+    CONSTRAINT [PK_Usuario] PRIMARY KEY CLUSTERED ([Id] ASC),
+    CONSTRAINT [UQ_Usuario_NombreUsuarioNormalizado] UNIQUE ([NombreUsuarioNormalizado]),
+    CONSTRAINT [UQ_Usuario_CorreoNormalizado] UNIQUE ([CorreoNormalizado])
+);
+```
+
+- `PasswordHash` es `NVARCHAR(MAX)` porque el formato del hash puede crecer en versiones futuras de Identity.
+- `FinBloqueo` es `DATETIMEOFFSET` porque Identity trabaja con `DateTimeOffset` (fecha con zona horaria).
+
+## 8.6 `Tablas/seg.Rol.sql`
+
+```sql
+CREATE TABLE [seg].[Rol]
+(
+    [Id]                INT            IDENTITY (1, 1) NOT NULL,
+    [Nombre]            NVARCHAR (256) NOT NULL,
+    [NombreNormalizado] NVARCHAR (256) NOT NULL,
+    [Descripcion]       NVARCHAR (500) NULL,
+    [ConcurrencyStamp]  NVARCHAR (100) NULL,
+    [Activo]            BIT            NOT NULL CONSTRAINT [DF_Rol_Activo] DEFAULT (1),
+    [FechaCreacion]     DATETIME2 (0)  NOT NULL CONSTRAINT [DF_Rol_FechaCreacion] DEFAULT (SYSUTCDATETIME()),
+    [CreadoPor]         NVARCHAR (256) NULL,
+    [FechaModificacion] DATETIME2 (0)  NULL,
+    [ModificadoPor]     NVARCHAR (256) NULL,
+    CONSTRAINT [PK_Rol] PRIMARY KEY CLUSTERED ([Id] ASC),
+    CONSTRAINT [UQ_Rol_NombreNormalizado] UNIQUE ([NombreNormalizado])
+);
+```
+
+## 8.7 `Tablas/seg.UsuarioRol.sql`
+
+Relación de muchos a muchos: un usuario puede tener varios roles, y un rol tiene varios usuarios.
+
+```sql
+CREATE TABLE [seg].[UsuarioRol]
+(
+    [UsuarioId] INT NOT NULL,
+    [RolId]     INT NOT NULL,
+    CONSTRAINT [PK_UsuarioRol] PRIMARY KEY CLUSTERED ([UsuarioId] ASC, [RolId] ASC),
+    CONSTRAINT [FK_UsuarioRol_Usuario] FOREIGN KEY ([UsuarioId]) REFERENCES [seg].[Usuario] ([Id]),
+    CONSTRAINT [FK_UsuarioRol_Rol] FOREIGN KEY ([RolId]) REFERENCES [seg].[Rol] ([Id])
+);
+GO
+
+CREATE NONCLUSTERED INDEX [IX_UsuarioRol_RolId]
+    ON [seg].[UsuarioRol] ([RolId] ASC);
+```
+
+- La clave primaria compuesta `(UsuarioId, RolId)` impide asignar el mismo rol dos veces.
+- Las **claves foráneas** impiden asignar un rol a un usuario inexistente.
+- El índice por `RolId` acelera la consulta inversa, "qué usuarios tienen este rol". La consulta por usuario ya la cubre la clave primaria, porque empieza por `UsuarioId`.
+- Un archivo puede tener varias instrucciones separadas por `GO`. Es habitual poner los índices de una tabla en su mismo archivo.
+
+## 8.8 Roles iniciales en `Script.PostDeployment.sql`
+
+Agregar **al final** del script existente:
+
+```sql
+-- Roles iniciales
+IF NOT EXISTS (SELECT 1 FROM [seg].[Rol] WHERE [NombreNormalizado] = N'ADMINISTRADOR')
+    INSERT INTO [seg].[Rol] ([Nombre], [NombreNormalizado], [Descripcion], [ConcurrencyStamp], [CreadoPor])
+    VALUES (N'Administrador', N'ADMINISTRADOR', N'Acceso total al sistema', CONVERT(NVARCHAR(100), NEWID()), N'sistema');
+
+IF NOT EXISTS (SELECT 1 FROM [seg].[Rol] WHERE [NombreNormalizado] = N'EDITOR')
+    INSERT INTO [seg].[Rol] ([Nombre], [NombreNormalizado], [Descripcion], [ConcurrencyStamp], [CreadoPor])
+    VALUES (N'Editor', N'EDITOR', N'Crea y publica contenido', CONVERT(NVARCHAR(100), NEWID()), N'sistema');
+```
+
+El **usuario** administrador no se crea aquí: su contraseña debe pasar por el hash de Identity, así que lo creará la aplicación en la parte 2.4.
+
+## 8.9 Publicar y verificar
+
+1. Verificar que los cuatro archivos nuevos tengan **Acción de compilación = Build**.
+2. Compilar `CMS.Database` y publicar con el perfil `CMS.Database.Local.publish.xml`. Como la base ya existe, esta vez Visual Studio **solo agrega** lo nuevo: no borra los sitios.
+3. En una consulta nueva sobre `CMS`:
+
+```sql
+SELECT Id, Nombre, NombreNormalizado FROM seg.Rol;
+```
+
+Debe devolver *Administrador* y *Editor*.
+
+4. Commit: `Agrega esquema de seguridad con usuarios y roles`.
+
+Siguiente parte (2.2): procedimientos almacenados de usuarios y roles.

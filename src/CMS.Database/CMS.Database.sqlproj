@@ -72,8 +72,16 @@
     <Build Include="Procedimientos\cms.usp_Sitio_Actualizar.sql" />
     <Build Include="Procedimientos\cms.usp_Sitio_CambiarEstado.sql" />
     <None Include="CMS.Database.Local.publish.xml" />
+    <Build Include="Tablas\seg.Usuario.sql" />
+    <Build Include="Tablas\seg.Rol.sql" />
   </ItemGroup>
   <ItemGroup>
     <PostDeploy Include="Scripts\Script.PostDeployment.sql" />
+  </ItemGroup>
+  <ItemGroup>
+    <Build Include="Esquemas\seg.sql" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="Tablas\seg.UsuarioRol.sql" />
   </ItemGroup>
 </Project>
