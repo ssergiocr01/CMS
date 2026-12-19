@@ -1,5 +1,8 @@
 using CMS.Application;
+using CMS.Domain.Entities;
 using CMS.Infrastructure;
+using CMS.Infrastructure.Identity;
+using Microsoft.AspNetCore.Identity;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -11,6 +14,19 @@ var connectionString = builder.Configuration.GetConnectionString("CmsDb")
 
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(connectionString);
+
+builder.Services
+    .AddIdentity<Usuario, Rol>(opciones =>
+    {
+        opciones.Password.RequiredLength = 8;
+        opciones.Password.RequireNonAlphanumeric = false;
+        opciones.User.RequireUniqueEmail = true;
+        opciones.Lockout.MaxFailedAccessAttempts = 5;
+        opciones.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
+    })
+    .AddUserStore<UsuarioStore>()
+    .AddRoleStore<RolStore>()
+    .AddDefaultTokenProviders();
 
 var app = builder.Build();
 

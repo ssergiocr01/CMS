@@ -2,7 +2,7 @@
 title: "Manual del proyecto CMS"
 subtitle: "Sistema Gestor de Contenido en ASP.NET Core MVC (.NET 10)"
 author: "Sergio Serrano Vargas"
-date: "Versión 0.16 · 19 de diciembre de 2026"
+date: "Versión 0.18 · 19 de diciembre de 2026"
 lang: es
 ---
 
@@ -1574,4 +1574,952 @@ Debe devolver *Administrador* y *Editor*.
 
 4. Commit: `Agrega esquema de seguridad con usuarios y roles`.
 
-Siguiente parte (2.2): procedimientos almacenados de usuarios y roles.
+## 8.10 Revisión del commit de la parte 2.1
+
+El SQL de "Agrega esquema de seguridad con usuarios y roles" es idéntico al del manual. Hay dos observaciones:
+
+**1. `seg.UsuarioRol.sql` quedó con la acción de compilación `None`.** En el `.sqlproj` aparece como `<None Include="Tablas\seg.UsuarioRol.sql" />`, así que la tabla **no se crea** al publicar. Hay que seleccionar el archivo, pulsar `F4` y cambiar **Acción de compilación** a **Build**. Luego publicar de nuevo y comprobar en el Explorador de objetos que exista `seg.UsuarioRol`. Los procedimientos de la parte 2.2 la usan: sin ella, el proyecto no compila.
+
+**2. PDF del manual en el repositorio.** `docs/manual-cms.pdf` ocupa unos 10 MB, y Git guarda **cada versión completa** de un archivo binario. Tras varias actualizaciones el repositorio pesaría cientos de MB. Conviene versionar solo `docs/manual-cms.md`, que es texto (Git guarda únicamente las diferencias), y excluir el PDF agregando al `.gitignore`:
+
+```
+docs/*.pdf
+```
+
+Para dejar de seguir el que ya está subido: en Cambios de Git, clic derecho sobre el archivo > **Eliminar** del índice, o en la terminal `git rm --cached docs/manual-cms.pdf`. El archivo sigue en el disco.
+
+# 9. Parte 2.2: procedimientos almacenados de seguridad
+
+## 9.1 Qué necesita cada store
+
+Los stores de Identity (parte 2.3) tienen métodos fijos. Cada procedimiento existe porque un método lo necesita:
+
+| Método de Identity | Procedimiento |
+|---|---|
+| `CreateAsync` (usuario) | `seg.usp_Usuario_Insertar` |
+| `UpdateAsync` (usuario) | `seg.usp_Usuario_Actualizar` |
+| `DeleteAsync` (usuario) | `seg.usp_Usuario_CambiarEstado` (borrado lógico) |
+| `FindByIdAsync` | `seg.usp_Usuario_ObtenerPorId` |
+| `FindByNameAsync` | `seg.usp_Usuario_ObtenerPorNombreUsuario` |
+| `FindByEmailAsync` | `seg.usp_Usuario_ObtenerPorCorreo` |
+| `AddToRoleAsync` / `RemoveFromRoleAsync` | `seg.usp_UsuarioRol_Agregar` / `seg.usp_UsuarioRol_Quitar` |
+| `GetRolesAsync` / `IsInRoleAsync` | `seg.usp_UsuarioRol_ListarRoles` / `seg.usp_UsuarioRol_Existe` |
+| `GetUsersInRoleAsync` | `seg.usp_UsuarioRol_ListarUsuarios` |
+| `CreateAsync`, `UpdateAsync`, `DeleteAsync` (rol) | `seg.usp_Rol_Insertar`, `seg.usp_Rol_Actualizar`, `seg.usp_Rol_CambiarEstado` |
+| `FindByIdAsync`, `FindByNameAsync` (rol) | `seg.usp_Rol_ObtenerPorId`, `seg.usp_Rol_ObtenerPorNombre` |
+| Listado de roles (pantallas) | `seg.usp_Rol_Listar` |
+
+Son 17 archivos en la carpeta `Procedimientos`. **Truco para agregarlos más rápido:** copiar los `.sql` en la carpeta del proyecto con el Explorador de archivos y, en Visual Studio, activar **Mostrar todos los archivos**, seleccionarlos y usar **Incluir en el proyecto**. Después verificar que la acción de compilación sea **Build**.
+
+## 9.2 Concurrencia optimista
+
+Si dos administradores abren el mismo usuario y guardan uno después del otro, el segundo sobrescribiría los cambios del primero sin saberlo. Identity lo evita con `ConcurrencyStamp`, un valor que **cambia en cada actualización**:
+
+1. Al leer el usuario se obtiene su `ConcurrencyStamp` actual.
+2. Al guardar se envían el sello leído (`@ConcurrencyStampActual`) y uno nuevo (`@ConcurrencyStampNuevo`).
+3. El `UPDATE` solo afecta la fila si el sello en la base **sigue siendo el que se leyó**.
+4. Si alguien guardó antes, el sello ya cambió, el `UPDATE` afecta 0 filas y el store devolverá un error de concurrencia.
+
+Se llama *optimista* porque no bloquea el registro mientras se edita: supone que los choques son raros y solo los detecta al guardar.
+
+## 9.3 Usuarios
+
+`Procedimientos/seg.usp_Usuario_Insertar.sql`:
+
+```sql
+CREATE PROCEDURE [seg].[usp_Usuario_Insertar]
+    @NombreUsuario            NVARCHAR (256),
+    @NombreUsuarioNormalizado NVARCHAR (256),
+    @Correo                   NVARCHAR (256),
+    @CorreoNormalizado        NVARCHAR (256),
+    @CorreoConfirmado         BIT,
+    @NombreCompleto           NVARCHAR (150),
+    @PasswordHash             NVARCHAR (MAX) = NULL,
+    @SecurityStamp            NVARCHAR (100) = NULL,
+    @ConcurrencyStamp         NVARCHAR (100) = NULL,
+    @BloqueoHabilitado        BIT,
+    @FinBloqueo               DATETIMEOFFSET (0) = NULL,
+    @IntentosFallidos         INT,
+    @CreadoPor                NVARCHAR (256) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    INSERT INTO [seg].[Usuario]
+        ([NombreUsuario], [NombreUsuarioNormalizado], [Correo], [CorreoNormalizado], [CorreoConfirmado],
+         [NombreCompleto], [PasswordHash], [SecurityStamp], [ConcurrencyStamp],
+         [BloqueoHabilitado], [FinBloqueo], [IntentosFallidos], [CreadoPor])
+    VALUES
+        (@NombreUsuario, @NombreUsuarioNormalizado, @Correo, @CorreoNormalizado, @CorreoConfirmado,
+         @NombreCompleto, @PasswordHash, @SecurityStamp, @ConcurrencyStamp,
+         @BloqueoHabilitado, @FinBloqueo, @IntentosFallidos, @CreadoPor);
+
+    SELECT CAST(SCOPE_IDENTITY() AS INT) AS [Id];
+END
+```
+
+`Procedimientos/seg.usp_Usuario_Actualizar.sql`:
+
+```sql
+CREATE PROCEDURE [seg].[usp_Usuario_Actualizar]
+    @Id                       INT,
+    @NombreUsuario            NVARCHAR (256),
+    @NombreUsuarioNormalizado NVARCHAR (256),
+    @Correo                   NVARCHAR (256),
+    @CorreoNormalizado        NVARCHAR (256),
+    @CorreoConfirmado         BIT,
+    @NombreCompleto           NVARCHAR (150),
+    @PasswordHash             NVARCHAR (MAX) = NULL,
+    @SecurityStamp            NVARCHAR (100) = NULL,
+    @ConcurrencyStampActual   NVARCHAR (100) = NULL,
+    @ConcurrencyStampNuevo    NVARCHAR (100),
+    @BloqueoHabilitado        BIT,
+    @FinBloqueo               DATETIMEOFFSET (0) = NULL,
+    @IntentosFallidos         INT,
+    @ModificadoPor            NVARCHAR (256) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    UPDATE  [seg].[Usuario]
+    SET     [NombreUsuario]            = @NombreUsuario,
+            [NombreUsuarioNormalizado] = @NombreUsuarioNormalizado,
+            [Correo]                   = @Correo,
+            [CorreoNormalizado]        = @CorreoNormalizado,
+            [CorreoConfirmado]         = @CorreoConfirmado,
+            [NombreCompleto]           = @NombreCompleto,
+            [PasswordHash]             = @PasswordHash,
+            [SecurityStamp]            = @SecurityStamp,
+            [ConcurrencyStamp]         = @ConcurrencyStampNuevo,
+            [BloqueoHabilitado]        = @BloqueoHabilitado,
+            [FinBloqueo]               = @FinBloqueo,
+            [IntentosFallidos]         = @IntentosFallidos,
+            [FechaModificacion]        = SYSUTCDATETIME(),
+            [ModificadoPor]            = @ModificadoPor
+    WHERE   [Id] = @Id
+      AND   ([ConcurrencyStamp] = @ConcurrencyStampActual
+             OR ([ConcurrencyStamp] IS NULL AND @ConcurrencyStampActual IS NULL));
+
+    SELECT @@ROWCOUNT AS [FilasAfectadas];
+END
+```
+
+La condición `OR ([ConcurrencyStamp] IS NULL AND @ConcurrencyStampActual IS NULL)` cubre el caso de un registro que nunca tuvo sello: en SQL, `NULL = NULL` no es verdadero.
+
+`Procedimientos/seg.usp_Usuario_CambiarEstado.sql`:
+
+```sql
+CREATE PROCEDURE [seg].[usp_Usuario_CambiarEstado]
+    @Id            INT,
+    @Activo        BIT,
+    @ModificadoPor NVARCHAR (256) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    UPDATE  [seg].[Usuario]
+    SET     [Activo]            = @Activo,
+            [FechaModificacion] = SYSUTCDATETIME(),
+            [ModificadoPor]     = @ModificadoPor
+    WHERE   [Id] = @Id;
+
+    SELECT @@ROWCOUNT AS [FilasAfectadas];
+END
+```
+
+`Procedimientos/seg.usp_Usuario_ObtenerPorId.sql`:
+
+```sql
+CREATE PROCEDURE [seg].[usp_Usuario_ObtenerPorId]
+    @Id INT
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    SELECT  [Id], [NombreUsuario], [NombreUsuarioNormalizado], [Correo], [CorreoNormalizado], [CorreoConfirmado],
+            [NombreCompleto], [PasswordHash], [SecurityStamp], [ConcurrencyStamp],
+            [BloqueoHabilitado], [FinBloqueo], [IntentosFallidos],
+            [Activo], [FechaCreacion], [CreadoPor], [FechaModificacion], [ModificadoPor]
+    FROM    [seg].[Usuario]
+    WHERE   [Id] = @Id;
+END
+```
+
+`Procedimientos/seg.usp_Usuario_ObtenerPorNombreUsuario.sql`:
+
+```sql
+CREATE PROCEDURE [seg].[usp_Usuario_ObtenerPorNombreUsuario]
+    @NombreUsuarioNormalizado NVARCHAR (256)
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    SELECT  [Id], [NombreUsuario], [NombreUsuarioNormalizado], [Correo], [CorreoNormalizado], [CorreoConfirmado],
+            [NombreCompleto], [PasswordHash], [SecurityStamp], [ConcurrencyStamp],
+            [BloqueoHabilitado], [FinBloqueo], [IntentosFallidos],
+            [Activo], [FechaCreacion], [CreadoPor], [FechaModificacion], [ModificadoPor]
+    FROM    [seg].[Usuario]
+    WHERE   [NombreUsuarioNormalizado] = @NombreUsuarioNormalizado;
+END
+```
+
+`Procedimientos/seg.usp_Usuario_ObtenerPorCorreo.sql`:
+
+```sql
+CREATE PROCEDURE [seg].[usp_Usuario_ObtenerPorCorreo]
+    @CorreoNormalizado NVARCHAR (256)
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    SELECT  [Id], [NombreUsuario], [NombreUsuarioNormalizado], [Correo], [CorreoNormalizado], [CorreoConfirmado],
+            [NombreCompleto], [PasswordHash], [SecurityStamp], [ConcurrencyStamp],
+            [BloqueoHabilitado], [FinBloqueo], [IntentosFallidos],
+            [Activo], [FechaCreacion], [CreadoPor], [FechaModificacion], [ModificadoPor]
+    FROM    [seg].[Usuario]
+    WHERE   [CorreoNormalizado] = @CorreoNormalizado;
+END
+```
+
+Las búsquedas devuelven también los usuarios inactivos. En la parte 2.4 el login rechazará a quien tenga `Activo = 0`, con un mensaje claro.
+
+## 9.4 Roles de un usuario
+
+`Procedimientos/seg.usp_UsuarioRol_Agregar.sql`:
+
+```sql
+CREATE PROCEDURE [seg].[usp_UsuarioRol_Agregar]
+    @UsuarioId           INT,
+    @RolNombreNormalizado NVARCHAR (256)
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    INSERT INTO [seg].[UsuarioRol] ([UsuarioId], [RolId])
+    SELECT  @UsuarioId, r.[Id]
+    FROM    [seg].[Rol] AS r
+    WHERE   r.[NombreNormalizado] = @RolNombreNormalizado
+      AND   NOT EXISTS (SELECT 1
+                        FROM   [seg].[UsuarioRol] AS ur
+                        WHERE  ur.[UsuarioId] = @UsuarioId
+                          AND  ur.[RolId] = r.[Id]);
+
+    SELECT @@ROWCOUNT AS [FilasAfectadas];
+END
+```
+
+`INSERT … SELECT` busca el rol por su nombre normalizado y, gracias a `NOT EXISTS`, no falla si el usuario ya lo tenía. Si el rol no existe, inserta 0 filas.
+
+`Procedimientos/seg.usp_UsuarioRol_Quitar.sql`:
+
+```sql
+CREATE PROCEDURE [seg].[usp_UsuarioRol_Quitar]
+    @UsuarioId           INT,
+    @RolNombreNormalizado NVARCHAR (256)
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    DELETE  ur
+    FROM    [seg].[UsuarioRol] AS ur
+            INNER JOIN [seg].[Rol] AS r ON r.[Id] = ur.[RolId]
+    WHERE   ur.[UsuarioId] = @UsuarioId
+      AND   r.[NombreNormalizado] = @RolNombreNormalizado;
+
+    SELECT @@ROWCOUNT AS [FilasAfectadas];
+END
+```
+
+`Procedimientos/seg.usp_UsuarioRol_ListarRoles.sql`:
+
+```sql
+CREATE PROCEDURE [seg].[usp_UsuarioRol_ListarRoles]
+    @UsuarioId INT
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    SELECT  r.[Nombre]
+    FROM    [seg].[UsuarioRol] AS ur
+            INNER JOIN [seg].[Rol] AS r ON r.[Id] = ur.[RolId]
+    WHERE   ur.[UsuarioId] = @UsuarioId
+      AND   r.[Activo] = 1
+    ORDER BY r.[Nombre];
+END
+```
+
+`Procedimientos/seg.usp_UsuarioRol_Existe.sql`:
+
+```sql
+CREATE PROCEDURE [seg].[usp_UsuarioRol_Existe]
+    @UsuarioId           INT,
+    @RolNombreNormalizado NVARCHAR (256)
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    SELECT CAST(CASE WHEN EXISTS (SELECT 1
+                                  FROM   [seg].[UsuarioRol] AS ur
+                                         INNER JOIN [seg].[Rol] AS r ON r.[Id] = ur.[RolId]
+                                  WHERE  ur.[UsuarioId] = @UsuarioId
+                                    AND  r.[NombreNormalizado] = @RolNombreNormalizado
+                                    AND  r.[Activo] = 1)
+                     THEN 1 ELSE 0 END AS BIT) AS [Existe];
+END
+```
+
+`Procedimientos/seg.usp_UsuarioRol_ListarUsuarios.sql`:
+
+```sql
+CREATE PROCEDURE [seg].[usp_UsuarioRol_ListarUsuarios]
+    @RolNombreNormalizado NVARCHAR (256)
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    SELECT  u.[Id], u.[NombreUsuario], u.[NombreUsuarioNormalizado], u.[Correo], u.[CorreoNormalizado], u.[CorreoConfirmado],
+            u.[NombreCompleto], u.[PasswordHash], u.[SecurityStamp], u.[ConcurrencyStamp],
+            u.[BloqueoHabilitado], u.[FinBloqueo], u.[IntentosFallidos],
+            u.[Activo], u.[FechaCreacion], u.[CreadoPor], u.[FechaModificacion], u.[ModificadoPor]
+    FROM    [seg].[Usuario] AS u
+            INNER JOIN [seg].[UsuarioRol] AS ur ON ur.[UsuarioId] = u.[Id]
+            INNER JOIN [seg].[Rol] AS r ON r.[Id] = ur.[RolId]
+    WHERE   r.[NombreNormalizado] = @RolNombreNormalizado
+    ORDER BY u.[NombreUsuario];
+END
+```
+
+Los roles inactivos no se devuelven en `ListarRoles` ni cuentan en `Existe`: desactivar un rol le quita el permiso a todos sus usuarios sin borrar las asignaciones.
+
+## 9.5 Roles
+
+`Procedimientos/seg.usp_Rol_Insertar.sql`:
+
+```sql
+CREATE PROCEDURE [seg].[usp_Rol_Insertar]
+    @Nombre            NVARCHAR (256),
+    @NombreNormalizado NVARCHAR (256),
+    @Descripcion       NVARCHAR (500) = NULL,
+    @ConcurrencyStamp  NVARCHAR (100) = NULL,
+    @CreadoPor         NVARCHAR (256) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    INSERT INTO [seg].[Rol] ([Nombre], [NombreNormalizado], [Descripcion], [ConcurrencyStamp], [CreadoPor])
+    VALUES (@Nombre, @NombreNormalizado, @Descripcion, @ConcurrencyStamp, @CreadoPor);
+
+    SELECT CAST(SCOPE_IDENTITY() AS INT) AS [Id];
+END
+```
+
+`Procedimientos/seg.usp_Rol_Actualizar.sql`:
+
+```sql
+CREATE PROCEDURE [seg].[usp_Rol_Actualizar]
+    @Id                     INT,
+    @Nombre                 NVARCHAR (256),
+    @NombreNormalizado      NVARCHAR (256),
+    @Descripcion            NVARCHAR (500) = NULL,
+    @ConcurrencyStampActual NVARCHAR (100) = NULL,
+    @ConcurrencyStampNuevo  NVARCHAR (100),
+    @ModificadoPor          NVARCHAR (256) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    UPDATE  [seg].[Rol]
+    SET     [Nombre]            = @Nombre,
+            [NombreNormalizado] = @NombreNormalizado,
+            [Descripcion]       = @Descripcion,
+            [ConcurrencyStamp]  = @ConcurrencyStampNuevo,
+            [FechaModificacion] = SYSUTCDATETIME(),
+            [ModificadoPor]     = @ModificadoPor
+    WHERE   [Id] = @Id
+      AND   ([ConcurrencyStamp] = @ConcurrencyStampActual
+             OR ([ConcurrencyStamp] IS NULL AND @ConcurrencyStampActual IS NULL));
+
+    SELECT @@ROWCOUNT AS [FilasAfectadas];
+END
+```
+
+`Procedimientos/seg.usp_Rol_CambiarEstado.sql`:
+
+```sql
+CREATE PROCEDURE [seg].[usp_Rol_CambiarEstado]
+    @Id            INT,
+    @Activo        BIT,
+    @ModificadoPor NVARCHAR (256) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    UPDATE  [seg].[Rol]
+    SET     [Activo]            = @Activo,
+            [FechaModificacion] = SYSUTCDATETIME(),
+            [ModificadoPor]     = @ModificadoPor
+    WHERE   [Id] = @Id;
+
+    SELECT @@ROWCOUNT AS [FilasAfectadas];
+END
+```
+
+`Procedimientos/seg.usp_Rol_ObtenerPorId.sql`:
+
+```sql
+CREATE PROCEDURE [seg].[usp_Rol_ObtenerPorId]
+    @Id INT
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    SELECT  [Id], [Nombre], [NombreNormalizado], [Descripcion], [ConcurrencyStamp],
+            [Activo], [FechaCreacion], [CreadoPor], [FechaModificacion], [ModificadoPor]
+    FROM    [seg].[Rol]
+    WHERE   [Id] = @Id;
+END
+```
+
+`Procedimientos/seg.usp_Rol_ObtenerPorNombre.sql`:
+
+```sql
+CREATE PROCEDURE [seg].[usp_Rol_ObtenerPorNombre]
+    @NombreNormalizado NVARCHAR (256)
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    SELECT  [Id], [Nombre], [NombreNormalizado], [Descripcion], [ConcurrencyStamp],
+            [Activo], [FechaCreacion], [CreadoPor], [FechaModificacion], [ModificadoPor]
+    FROM    [seg].[Rol]
+    WHERE   [NombreNormalizado] = @NombreNormalizado;
+END
+```
+
+`Procedimientos/seg.usp_Rol_Listar.sql`:
+
+```sql
+CREATE PROCEDURE [seg].[usp_Rol_Listar]
+    @SoloActivos BIT = 1
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    SELECT  [Id], [Nombre], [NombreNormalizado], [Descripcion], [ConcurrencyStamp],
+            [Activo], [FechaCreacion], [CreadoPor], [FechaModificacion], [ModificadoPor]
+    FROM    [seg].[Rol]
+    WHERE   (@SoloActivos = 0 OR [Activo] = 1)
+    ORDER BY [Nombre];
+END
+```
+
+## 9.6 Publicar, probar y commit
+
+1. Compilar `CMS.Database`: 0 errores. Si aparece un error de objeto no encontrado sobre `seg.UsuarioRol`, falta el ajuste de la sección 8.10.
+2. Publicar con el perfil.
+3. Prueba rápida en una consulta nueva. Crea un usuario de prueba, le asigna el rol Editor, lo consulta y al final lo borra:
+
+```sql
+DECLARE @Id INT;
+DECLARE @t TABLE (Id INT);
+
+INSERT INTO @t EXEC seg.usp_Usuario_Insertar
+    @NombreUsuario = N'prueba', @NombreUsuarioNormalizado = N'PRUEBA',
+    @Correo = N'prueba@cms.local', @CorreoNormalizado = N'PRUEBA@CMS.LOCAL',
+    @CorreoConfirmado = 0, @NombreCompleto = N'Usuario de prueba',
+    @BloqueoHabilitado = 1, @IntentosFallidos = 0;
+SELECT @Id = Id FROM @t;
+
+EXEC seg.usp_UsuarioRol_Agregar @UsuarioId = @Id, @RolNombreNormalizado = N'EDITOR';
+EXEC seg.usp_UsuarioRol_ListarRoles @UsuarioId = @Id;            -- Editor
+EXEC seg.usp_UsuarioRol_Existe @UsuarioId = @Id, @RolNombreNormalizado = N'EDITOR';  -- 1
+
+DELETE FROM seg.UsuarioRol WHERE UsuarioId = @Id;
+DELETE FROM seg.Usuario WHERE Id = @Id;
+```
+
+4. Commit: `Agrega procedimientos almacenados de usuarios y roles`.
+
+## 9.7 Revisión del commit de la parte 2.2
+
+"Agrega procedimientos almacenados de usuarios y roles" está bien: `seg.UsuarioRol.sql` ya tiene acción **Build**, los 28 objetos del proyecto compilan y los 17 procedimientos coinciden con el manual. Algunas líneas quedaron partidas al copiar desde el PDF, por ejemplo `ur.` y `[RolId]` en líneas distintas. SQL Server lo acepta, pero para copiar código es mejor usar el archivo `.md`, que conserva las líneas completas.
+
+**Los PDF siguen en el repositorio.** La regla `docs/*.pdf` del `.gitignore` evita que se agreguen PDF **nuevos**, pero no saca los que Git ya seguía (`docs/manual-cms.pdf` y `docs/Manual-CMS-v0.15.pdf`). Para dejar de seguirlos sin borrarlos del disco, en la terminal de Visual Studio (**Ver > Terminal**):
+
+```bash
+git rm --cached docs/*.pdf
+```
+
+Después, commit: `Deja de versionar los PDF del manual`.
+
+# 10. Parte 2.3: entidades y stores de Identity
+
+## 10.1 El diseño
+
+```
+UserManager<Usuario>  ──usa──►  IUserStore<Usuario>  ◄──implementa──  UsuarioStore (Dapper)
+RoleManager<Rol>      ──usa──►  IRoleStore<Rol>      ◄──implementa──  RolStore (Dapper)
+```
+
+- **`Usuario` y `Rol` viven en Domain y no heredan de `IdentityUser`.** Son clases normales. Así el dominio no depende de ninguna biblioteca de ASP.NET, y la prueba `Domain_NoDependeDeOtrasCapas` sigue pasando. `UserManager<T>` acepta cualquier clase como usuario: solo necesita un store que sepa leerla y guardarla.
+- **Los stores viven en Infrastructure**, porque usan Dapper y SQL Server. Heredan de `BaseRepository` y reciben la misma `DbSession` de la petición, así que pueden participar en las transacciones del Unit of Work.
+- Cada interfaz que implementa el store **activa una función** de Identity:
+
+| Interfaz | Habilita |
+|---|---|
+| `IUserStore` | Crear, actualizar, eliminar y buscar usuarios (obligatoria) |
+| `IUserPasswordStore` | Contraseñas con hash |
+| `IUserEmailStore` | Correo y búsqueda por correo |
+| `IUserSecurityStampStore` | Invalidar sesiones al cambiar credenciales |
+| `IUserLockoutStore` | Bloqueo tras intentos fallidos |
+| `IUserRoleStore` | Roles del usuario |
+
+## 10.2 Paquete NuGet
+
+Las interfaces de Identity están en `Microsoft.Extensions.Identity.Core`. Se fija la versión **10.0.16**, la que corresponde a .NET 10. Sin `--version`, NuGet instalaría la 11.x, que es para .NET 11:
+
+```bash
+dotnet add src/CMS.Infrastructure package Microsoft.Extensions.Identity.Core --version 10.0.16
+```
+
+`CMS.Web` no necesita paquete: ASP.NET Core ya incluye Identity.
+
+## 10.3 Domain: `Entities/Usuario.cs`
+
+```csharp
+using CMS.Domain.Common;
+
+namespace CMS.Domain.Entities;
+
+public class Usuario : BaseEntity
+{
+    public string NombreUsuario { get; set; } = string.Empty;
+    public string NombreUsuarioNormalizado { get; set; } = string.Empty;
+    public string Correo { get; set; } = string.Empty;
+    public string CorreoNormalizado { get; set; } = string.Empty;
+    public bool CorreoConfirmado { get; set; }
+    public string NombreCompleto { get; set; } = string.Empty;
+    public string? PasswordHash { get; set; }
+    public string? SecurityStamp { get; set; }
+    public string? ConcurrencyStamp { get; set; } = Guid.NewGuid().ToString();
+    public bool BloqueoHabilitado { get; set; } = true;
+    public DateTimeOffset? FinBloqueo { get; set; }
+    public int IntentosFallidos { get; set; }
+}
+```
+
+Las propiedades tienen **exactamente los mismos nombres que las columnas** de `seg.Usuario`. Así Dapper las llena solo, sin configuración. `ConcurrencyStamp` nace con un GUID, igual que en `IdentityUser`.
+
+## 10.4 Domain: `Entities/Rol.cs`
+
+```csharp
+using CMS.Domain.Common;
+
+namespace CMS.Domain.Entities;
+
+public class Rol : BaseEntity
+{
+    public string Nombre { get; set; } = string.Empty;
+    public string NombreNormalizado { get; set; } = string.Empty;
+    public string? Descripcion { get; set; }
+    public string? ConcurrencyStamp { get; set; } = Guid.NewGuid().ToString();
+}
+```
+
+## 10.5 Infrastructure: `Identity/UsuarioStore.cs`
+
+Es el archivo más largo hasta ahora, pero la mayoría de los métodos solo leen o escriben una propiedad. Lo importante:
+
+- **Los métodos `Set…` no guardan en la base.** Solo cambian el objeto en memoria. `UserManager` los llama y al final ejecuta **un solo** `UpdateAsync`, que guarda todo junto. Por ejemplo, al cambiar la contraseña, `UserManager` llama a `SetPasswordHashAsync`, luego a `SetSecurityStampAsync` y por último a `UpdateAsync`.
+- **`UpdateAsync` aplica la concurrencia optimista** de la sección 9.2: envía el sello actual y uno nuevo, y si el procedimiento devuelve 0 filas responde con `ConcurrencyFailure()`.
+- **`DeleteAsync` hace borrado lógico** (`Activo = 0`).
+- **`IdentityErrorDescriber`** genera los mensajes de error de Identity. Lo inyecta el contenedor y más adelante lo traduciremos al español.
+- Los métodos de roles reciben el **nombre normalizado** (`EDITOR`), porque `UserManager` lo normaliza antes de llamar al store.
+
+```csharp
+using CMS.Domain.Entities;
+using CMS.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Identity;
+
+namespace CMS.Infrastructure.Identity;
+
+public sealed class UsuarioStore :
+    BaseRepository,
+    IUserPasswordStore<Usuario>,
+    IUserEmailStore<Usuario>,
+    IUserSecurityStampStore<Usuario>,
+    IUserLockoutStore<Usuario>,
+    IUserRoleStore<Usuario>
+{
+    private readonly IdentityErrorDescriber _errores;
+
+    public UsuarioStore(DbSession session, IdentityErrorDescriber errores) : base(session)
+    {
+        _errores = errores;
+    }
+
+    // ---------- IUserStore: crear, actualizar, eliminar y buscar ----------
+
+    public async Task<IdentityResult> CreateAsync(Usuario user, CancellationToken ct)
+    {
+        user.ConcurrencyStamp ??= Guid.NewGuid().ToString();
+
+        user.Id = await ExecuteScalarAsync<int>("seg.usp_Usuario_Insertar", new
+        {
+            user.NombreUsuario,
+            user.NombreUsuarioNormalizado,
+            user.Correo,
+            user.CorreoNormalizado,
+            user.CorreoConfirmado,
+            user.NombreCompleto,
+            user.PasswordHash,
+            user.SecurityStamp,
+            user.ConcurrencyStamp,
+            user.BloqueoHabilitado,
+            user.FinBloqueo,
+            user.IntentosFallidos,
+            user.CreadoPor
+        }, ct);
+
+        return IdentityResult.Success;
+    }
+
+    public async Task<IdentityResult> UpdateAsync(Usuario user, CancellationToken ct)
+    {
+        var sello = Guid.NewGuid().ToString();
+
+        var filas = await ExecuteScalarAsync<int>("seg.usp_Usuario_Actualizar", new
+        {
+            user.Id,
+            user.NombreUsuario,
+            user.NombreUsuarioNormalizado,
+            user.Correo,
+            user.CorreoNormalizado,
+            user.CorreoConfirmado,
+            user.NombreCompleto,
+            user.PasswordHash,
+            user.SecurityStamp,
+            ConcurrencyStampActual = user.ConcurrencyStamp,
+            ConcurrencyStampNuevo = sello,
+            user.BloqueoHabilitado,
+            user.FinBloqueo,
+            user.IntentosFallidos,
+            user.ModificadoPor
+        }, ct);
+
+        if (filas == 0)
+            return IdentityResult.Failed(_errores.ConcurrencyFailure());
+
+        user.ConcurrencyStamp = sello;
+        return IdentityResult.Success;
+    }
+
+    public async Task<IdentityResult> DeleteAsync(Usuario user, CancellationToken ct)
+    {
+        await ExecuteScalarAsync<int>("seg.usp_Usuario_CambiarEstado",
+            new { user.Id, Activo = false, user.ModificadoPor }, ct);
+
+        user.Activo = false;
+        return IdentityResult.Success;
+    }
+
+    public Task<Usuario?> FindByIdAsync(string userId, CancellationToken ct) =>
+        int.TryParse(userId, out var id)
+            ? QuerySingleOrDefaultAsync<Usuario>("seg.usp_Usuario_ObtenerPorId", new { Id = id }, ct)
+            : Task.FromResult<Usuario?>(null);
+
+    public Task<Usuario?> FindByNameAsync(string normalizedUserName, CancellationToken ct) =>
+        QuerySingleOrDefaultAsync<Usuario>("seg.usp_Usuario_ObtenerPorNombreUsuario",
+            new { NombreUsuarioNormalizado = normalizedUserName }, ct);
+
+    public Task<string> GetUserIdAsync(Usuario user, CancellationToken ct) =>
+        Task.FromResult(user.Id.ToString());
+
+    public Task<string?> GetUserNameAsync(Usuario user, CancellationToken ct) =>
+        Task.FromResult<string?>(user.NombreUsuario);
+
+    public Task SetUserNameAsync(Usuario user, string? userName, CancellationToken ct)
+    {
+        user.NombreUsuario = userName ?? string.Empty;
+        return Task.CompletedTask;
+    }
+
+    public Task<string?> GetNormalizedUserNameAsync(Usuario user, CancellationToken ct) =>
+        Task.FromResult<string?>(user.NombreUsuarioNormalizado);
+
+    public Task SetNormalizedUserNameAsync(Usuario user, string? normalizedName, CancellationToken ct)
+    {
+        user.NombreUsuarioNormalizado = normalizedName ?? string.Empty;
+        return Task.CompletedTask;
+    }
+
+    // ---------- IUserPasswordStore ----------
+
+    public Task SetPasswordHashAsync(Usuario user, string? passwordHash, CancellationToken ct)
+    {
+        user.PasswordHash = passwordHash;
+        return Task.CompletedTask;
+    }
+
+    public Task<string?> GetPasswordHashAsync(Usuario user, CancellationToken ct) =>
+        Task.FromResult(user.PasswordHash);
+
+    public Task<bool> HasPasswordAsync(Usuario user, CancellationToken ct) =>
+        Task.FromResult(user.PasswordHash is not null);
+
+    // ---------- IUserEmailStore ----------
+
+    public Task SetEmailAsync(Usuario user, string? email, CancellationToken ct)
+    {
+        user.Correo = email ?? string.Empty;
+        return Task.CompletedTask;
+    }
+
+    public Task<string?> GetEmailAsync(Usuario user, CancellationToken ct) =>
+        Task.FromResult<string?>(user.Correo);
+
+    public Task<bool> GetEmailConfirmedAsync(Usuario user, CancellationToken ct) =>
+        Task.FromResult(user.CorreoConfirmado);
+
+    public Task SetEmailConfirmedAsync(Usuario user, bool confirmed, CancellationToken ct)
+    {
+        user.CorreoConfirmado = confirmed;
+        return Task.CompletedTask;
+    }
+
+    public Task<Usuario?> FindByEmailAsync(string normalizedEmail, CancellationToken ct) =>
+        QuerySingleOrDefaultAsync<Usuario>("seg.usp_Usuario_ObtenerPorCorreo",
+            new { CorreoNormalizado = normalizedEmail }, ct);
+
+    public Task<string?> GetNormalizedEmailAsync(Usuario user, CancellationToken ct) =>
+        Task.FromResult<string?>(user.CorreoNormalizado);
+
+    public Task SetNormalizedEmailAsync(Usuario user, string? normalizedEmail, CancellationToken ct)
+    {
+        user.CorreoNormalizado = normalizedEmail ?? string.Empty;
+        return Task.CompletedTask;
+    }
+
+    // ---------- IUserSecurityStampStore ----------
+
+    public Task SetSecurityStampAsync(Usuario user, string stamp, CancellationToken ct)
+    {
+        user.SecurityStamp = stamp;
+        return Task.CompletedTask;
+    }
+
+    public Task<string?> GetSecurityStampAsync(Usuario user, CancellationToken ct) =>
+        Task.FromResult(user.SecurityStamp);
+
+    // ---------- IUserLockoutStore ----------
+
+    public Task<DateTimeOffset?> GetLockoutEndDateAsync(Usuario user, CancellationToken ct) =>
+        Task.FromResult(user.FinBloqueo);
+
+    public Task SetLockoutEndDateAsync(Usuario user, DateTimeOffset? lockoutEnd, CancellationToken ct)
+    {
+        user.FinBloqueo = lockoutEnd;
+        return Task.CompletedTask;
+    }
+
+    public Task<int> IncrementAccessFailedCountAsync(Usuario user, CancellationToken ct)
+    {
+        user.IntentosFallidos++;
+        return Task.FromResult(user.IntentosFallidos);
+    }
+
+    public Task ResetAccessFailedCountAsync(Usuario user, CancellationToken ct)
+    {
+        user.IntentosFallidos = 0;
+        return Task.CompletedTask;
+    }
+
+    public Task<int> GetAccessFailedCountAsync(Usuario user, CancellationToken ct) =>
+        Task.FromResult(user.IntentosFallidos);
+
+    public Task<bool> GetLockoutEnabledAsync(Usuario user, CancellationToken ct) =>
+        Task.FromResult(user.BloqueoHabilitado);
+
+    public Task SetLockoutEnabledAsync(Usuario user, bool enabled, CancellationToken ct)
+    {
+        user.BloqueoHabilitado = enabled;
+        return Task.CompletedTask;
+    }
+
+    // ---------- IUserRoleStore ----------
+
+    public Task AddToRoleAsync(Usuario user, string normalizedRoleName, CancellationToken ct) =>
+        ExecuteScalarAsync<int>("seg.usp_UsuarioRol_Agregar",
+            new { UsuarioId = user.Id, RolNombreNormalizado = normalizedRoleName }, ct);
+
+    public Task RemoveFromRoleAsync(Usuario user, string normalizedRoleName, CancellationToken ct) =>
+        ExecuteScalarAsync<int>("seg.usp_UsuarioRol_Quitar",
+            new { UsuarioId = user.Id, RolNombreNormalizado = normalizedRoleName }, ct);
+
+    public async Task<IList<string>> GetRolesAsync(Usuario user, CancellationToken ct)
+    {
+        var roles = await QueryAsync<string>("seg.usp_UsuarioRol_ListarRoles",
+            new { UsuarioId = user.Id }, ct);
+        return roles.ToList();
+    }
+
+    public Task<bool> IsInRoleAsync(Usuario user, string normalizedRoleName, CancellationToken ct) =>
+        ExecuteScalarAsync<bool>("seg.usp_UsuarioRol_Existe",
+            new { UsuarioId = user.Id, RolNombreNormalizado = normalizedRoleName }, ct);
+
+    public async Task<IList<Usuario>> GetUsersInRoleAsync(string normalizedRoleName, CancellationToken ct)
+    {
+        var usuarios = await QueryAsync<Usuario>("seg.usp_UsuarioRol_ListarUsuarios",
+            new { RolNombreNormalizado = normalizedRoleName }, ct);
+        return usuarios.ToList();
+    }
+
+    public void Dispose()
+    {
+        // La conexión la cierra DbSession al terminar la petición.
+    }
+}
+```
+
+## 10.6 Infrastructure: `Identity/RolStore.cs`
+
+Misma idea, más corta:
+
+```csharp
+using CMS.Domain.Entities;
+using CMS.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Identity;
+
+namespace CMS.Infrastructure.Identity;
+
+public sealed class RolStore : BaseRepository, IRoleStore<Rol>
+{
+    private readonly IdentityErrorDescriber _errores;
+
+    public RolStore(DbSession session, IdentityErrorDescriber errores) : base(session)
+    {
+        _errores = errores;
+    }
+
+    public async Task<IdentityResult> CreateAsync(Rol role, CancellationToken ct)
+    {
+        role.ConcurrencyStamp ??= Guid.NewGuid().ToString();
+
+        role.Id = await ExecuteScalarAsync<int>("seg.usp_Rol_Insertar", new
+        {
+            role.Nombre,
+            role.NombreNormalizado,
+            role.Descripcion,
+            role.ConcurrencyStamp,
+            role.CreadoPor
+        }, ct);
+
+        return IdentityResult.Success;
+    }
+
+    public async Task<IdentityResult> UpdateAsync(Rol role, CancellationToken ct)
+    {
+        var sello = Guid.NewGuid().ToString();
+
+        var filas = await ExecuteScalarAsync<int>("seg.usp_Rol_Actualizar", new
+        {
+            role.Id,
+            role.Nombre,
+            role.NombreNormalizado,
+            role.Descripcion,
+            ConcurrencyStampActual = role.ConcurrencyStamp,
+            ConcurrencyStampNuevo = sello,
+            role.ModificadoPor
+        }, ct);
+
+        if (filas == 0)
+            return IdentityResult.Failed(_errores.ConcurrencyFailure());
+
+        role.ConcurrencyStamp = sello;
+        return IdentityResult.Success;
+    }
+
+    public async Task<IdentityResult> DeleteAsync(Rol role, CancellationToken ct)
+    {
+        await ExecuteScalarAsync<int>("seg.usp_Rol_CambiarEstado",
+            new { role.Id, Activo = false, role.ModificadoPor }, ct);
+
+        role.Activo = false;
+        return IdentityResult.Success;
+    }
+
+    public Task<Rol?> FindByIdAsync(string roleId, CancellationToken ct) =>
+        int.TryParse(roleId, out var id)
+            ? QuerySingleOrDefaultAsync<Rol>("seg.usp_Rol_ObtenerPorId", new { Id = id }, ct)
+            : Task.FromResult<Rol?>(null);
+
+    public Task<Rol?> FindByNameAsync(string normalizedRoleName, CancellationToken ct) =>
+        QuerySingleOrDefaultAsync<Rol>("seg.usp_Rol_ObtenerPorNombre",
+            new { NombreNormalizado = normalizedRoleName }, ct);
+
+    public Task<string> GetRoleIdAsync(Rol role, CancellationToken ct) =>
+        Task.FromResult(role.Id.ToString());
+
+    public Task<string?> GetRoleNameAsync(Rol role, CancellationToken ct) =>
+        Task.FromResult<string?>(role.Nombre);
+
+    public Task SetRoleNameAsync(Rol role, string? roleName, CancellationToken ct)
+    {
+        role.Nombre = roleName ?? string.Empty;
+        return Task.CompletedTask;
+    }
+
+    public Task<string?> GetNormalizedRoleNameAsync(Rol role, CancellationToken ct) =>
+        Task.FromResult<string?>(role.NombreNormalizado);
+
+    public Task SetNormalizedRoleNameAsync(Rol role, string? normalizedName, CancellationToken ct)
+    {
+        role.NombreNormalizado = normalizedName ?? string.Empty;
+        return Task.CompletedTask;
+    }
+
+    public void Dispose()
+    {
+    }
+}
+```
+
+## 10.7 Web: registrar Identity en `Program.cs`
+
+Agregar los `using` al inicio:
+
+```csharp
+using CMS.Domain.Entities;
+using CMS.Infrastructure.Identity;
+using Microsoft.AspNetCore.Identity;
+```
+
+Y después de `AddInfrastructure(connectionString);`:
+
+```csharp
+builder.Services
+    .AddIdentity<Usuario, Rol>(opciones =>
+    {
+        opciones.Password.RequiredLength = 8;
+        opciones.Password.RequireNonAlphanumeric = false;
+        opciones.User.RequireUniqueEmail = true;
+        opciones.Lockout.MaxFailedAccessAttempts = 5;
+        opciones.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
+    })
+    .AddUserStore<UsuarioStore>()
+    .AddRoleStore<RolStore>()
+    .AddDefaultTokenProviders();
+```
+
+- `AddIdentity<Usuario, Rol>` registra `UserManager`, `RoleManager`, `SignInManager` y la cookie de sesión.
+- `AddUserStore` y `AddRoleStore` le dicen a Identity que use **nuestros** stores.
+- `AddDefaultTokenProviders` habilita los tokens para restablecer la contraseña o confirmar el correo.
+- Opciones de contraseña: mínimo 8 caracteres, con mayúscula, minúscula y número (los valores por defecto de Identity), pero sin exigir símbolos. Con 5 intentos fallidos, la cuenta se bloquea 15 minutos. El correo no puede repetirse.
+
+## 10.8 Verificación y commit
+
+1. Compilar la solución: 0 errores y 0 advertencias. Ejecutar las pruebas: deben seguir pasando las 20.
+2. Ejecutar la aplicación: el panel debe abrir igual que antes. Todavía nada usa Identity; el login llega en la parte 2.4.
+3. Commit: `Agrega entidades Usuario y Rol con stores de Identity en Dapper`.
+
+Siguiente parte (2.4): login, logout y primer usuario administrador.
