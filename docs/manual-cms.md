@@ -2,7 +2,7 @@
 title: "Manual del proyecto CMS"
 subtitle: "Sistema Gestor de Contenido en ASP.NET Core MVC (.NET 10)"
 author: "Sergio Serrano Vargas"
-date: "Versión 0.18 · 19 de diciembre de 2026"
+date: "Versión 0.19 · 19 de diciembre de 2026"
 lang: es
 ---
 
@@ -2522,4 +2522,486 @@ builder.Services
 2. Ejecutar la aplicación: el panel debe abrir igual que antes. Todavía nada usa Identity; el login llega en la parte 2.4.
 3. Commit: `Agrega entidades Usuario y Rol con stores de Identity en Dapper`.
 
-Siguiente parte (2.4): login, logout y primer usuario administrador.
+## 10.9 Revisión del commit de la parte 2.3
+
+"Agrega entidades Usuario y Rol con stores de Identity en Dapper" compila con 0 errores y pasan las 20 pruebas. Los stores son idénticos al manual. Hay un ajuste importante:
+
+**El paquete quedó en la versión 11.0.1.** `CMS.Infrastructure.csproj` tiene `Microsoft.Extensions.Identity.Core` **11.0.1**, que es de .NET 11. Compila, pero al publicar se copia esa DLL junto a la aplicación y reemplaza a la versión 10 que trae ASP.NET Core 10. Así se mezclan dos versiones de Identity, y eso puede producir errores raros en tiempo de ejecución. Para corregirlo, en **Administrar paquetes NuGet** de `CMS.Infrastructure` se elige la versión **10.0.16** y se pulsa **Actualizar** (que en este caso baja la versión). Otra forma es editar el `.csproj`:
+
+```xml
+<PackageReference Include="Microsoft.Extensions.Identity.Core" Version="10.0.16" />
+```
+
+**Observación menor:** en `Usuario.cs` falta `= true` en `BloqueoHabilitado`. No afecta, porque `UserManager.CreateAsync` activa el bloqueo en los usuarios nuevos (`Lockout.AllowedForNewUsers` es `true` por defecto), pero conviene dejarlo igual al manual.
+
+# 11. Parte 2.4: login, logout y administrador inicial
+
+## 11.1 Qué vamos a construir
+
+![Pantalla de inicio de sesión](img/login.png)
+
+- Una pantalla de **inicio de sesión** con el estilo de AdminLTE, que acepta usuario **o** correo.
+- **Todo el panel protegido**: sin sesión, cualquier página redirige al login y, después de entrar, vuelve a la página que se pidió.
+- **Cerrar sesión** desde el menú del usuario en la barra superior.
+- El **primer administrador**, creado automáticamente al arrancar, con la contraseña guardada fuera del repositorio.
+
+## 11.2 Corrección previa: `DbSession` también debe ser `IDisposable`
+
+Al probar esta parte apareció un error al arrancar:
+
+> `'DbSession' type only implements IAsyncDisposable. Use DisposeAsync to dispose the container.`
+
+Cuando algo libera los servicios de forma **síncrona** (`Dispose()` en vez de `DisposeAsync()`), el contenedor no sabe cerrar una clase que solo implementa `IAsyncDisposable`. Lo correcto es implementar las dos interfaces. En `CMS.Infrastructure/Persistence/DbSession.cs`:
+
+```csharp
+public sealed class DbSession : IDisposable, IAsyncDisposable
+```
+
+y agregar, antes de `DisposeAsync`:
+
+```csharp
+public void Dispose()
+{
+    Transaction?.Dispose();
+    _connection?.Dispose();
+}
+```
+
+## 11.3 Modelo del formulario: `Models/Cuenta/LoginViewModel.cs`
+
+```csharp
+using System.ComponentModel.DataAnnotations;
+
+namespace CMS.Web.Models.Cuenta;
+
+public class LoginViewModel
+{
+    [Required(ErrorMessage = "Ingrese su usuario o correo.")]
+    [Display(Name = "Usuario o correo")]
+    public string Usuario { get; set; } = string.Empty;
+
+    [Required(ErrorMessage = "Ingrese su contraseña.")]
+    [DataType(DataType.Password)]
+    [Display(Name = "Contraseña")]
+    public string Contrasena { get; set; } = string.Empty;
+
+    [Display(Name = "Recordarme")]
+    public bool Recordarme { get; set; }
+}
+```
+
+**¿Por qué DataAnnotations y no FluentValidation?** Este modelo pertenece solo a la pantalla de login, en la capa Web, y no lleva reglas de negocio. Con `[Required]`, ASP.NET valida tanto en el navegador (jQuery Validation, sin ir al servidor) como en el servidor. Las reglas del negocio, como las del sitio o el usuario, siguen en Application con FluentValidation.
+
+## 11.4 `Controllers/CuentaController.cs`
+
+```csharp
+using CMS.Domain.Entities;
+using CMS.Web.Models.Cuenta;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+
+namespace CMS.Web.Controllers;
+
+public class CuentaController : Controller
+{
+    private const string CredencialesInvalidas = "Usuario o contraseña incorrectos.";
+
+    private readonly UserManager<Usuario> _userManager;
+    private readonly SignInManager<Usuario> _signInManager;
+
+    public CuentaController(UserManager<Usuario> userManager, SignInManager<Usuario> signInManager)
+    {
+        _userManager = userManager;
+        _signInManager = signInManager;
+    }
+
+    [HttpGet]
+    [AllowAnonymous]
+    public IActionResult Login(string? returnUrl = null)
+    {
+        if (User.Identity?.IsAuthenticated == true)
+            return RedirectToAction("Index", "Home");
+
+        ViewData["ReturnUrl"] = returnUrl;
+        return View();
+    }
+
+    [HttpPost]
+    [AllowAnonymous]
+    public async Task<IActionResult> Login(LoginViewModel modelo, string? returnUrl = null)
+    {
+        ViewData["ReturnUrl"] = returnUrl;
+
+        if (!ModelState.IsValid)
+            return View(modelo);
+
+        var usuario = await _userManager.FindByNameAsync(modelo.Usuario)
+                      ?? await _userManager.FindByEmailAsync(modelo.Usuario);
+
+        if (usuario is null || !usuario.Activo)
+        {
+            ModelState.AddModelError(string.Empty, CredencialesInvalidas);
+            return View(modelo);
+        }
+
+        var resultado = await _signInManager.PasswordSignInAsync(
+            usuario, modelo.Contrasena, modelo.Recordarme, lockoutOnFailure: true);
+
+        if (resultado.Succeeded)
+        {
+            if (Url.IsLocalUrl(returnUrl))
+                return LocalRedirect(returnUrl);
+
+            return RedirectToAction("Index", "Home");
+        }
+
+        ModelState.AddModelError(string.Empty, resultado.IsLockedOut
+            ? "La cuenta está bloqueada por demasiados intentos fallidos. Intente de nuevo en 15 minutos."
+            : CredencialesInvalidas);
+
+        return View(modelo);
+    }
+
+    [HttpPost]
+    public async Task<IActionResult> Logout()
+    {
+        await _signInManager.SignOutAsync();
+        return RedirectToAction(nameof(Login));
+    }
+
+    [HttpGet]
+    [AllowAnonymous]
+    public IActionResult AccesoDenegado() => View();
+}
+```
+
+- **Mismo mensaje para todo error de credenciales.** Si el usuario no existe, está inactivo o la contraseña es incorrecta, el mensaje es igual. Así nadie puede averiguar qué usuarios existen probando nombres.
+- **`lockoutOnFailure: true`** cuenta los intentos fallidos. Al quinto, la cuenta se bloquea 15 minutos (opciones de la sección 10.7).
+- **`Url.IsLocalUrl(returnUrl)`** evita la *redirección abierta*: un atacante podría enviar un enlace `…/Cuenta/Login?returnUrl=https://sitio-falso.com` para llevar a la víctima a otra web después de iniciar sesión. Solo se aceptan direcciones del propio sitio.
+- `[AllowAnonymous]` marca las acciones que se pueden usar sin sesión. `Logout` no lo tiene: solo puede cerrar sesión quien la tiene abierta.
+
+## 11.5 Layout del login: `Views/Shared/_LayoutLogin.cshtml`
+
+La pantalla de login no lleva menú ni barra superior, así que usa su propio layout:
+
+```html
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>@ViewData["Title"] | CMS</title>
+
+    <link rel="stylesheet" href="~/lib/bootstrap-icons/font/bootstrap-icons.min.css" />
+    <link rel="stylesheet" href="~/lib/admin-lte/dist/css/adminlte.min.css" />
+    <link rel="stylesheet" href="~/css/site.css" asp-append-version="true" />
+</head>
+<body class="login-page bg-body-secondary">
+    <main class="login-box">
+        <h1 class="login-logo">
+            <i class="bi bi-layers-half me-1"></i><b>CMS</b>
+        </h1>
+        @RenderBody()
+    </main>
+
+    <script src="~/lib/jquery/dist/jquery.min.js"></script>
+    <script src="~/lib/bootstrap/dist/js/bootstrap.bundle.min.js"></script>
+    @await RenderSectionAsync("Scripts", required: false)
+</body>
+</html>
+```
+
+## 11.6 `Views/Cuenta/Login.cshtml`
+
+```html
+@model CMS.Web.Models.Cuenta.LoginViewModel
+@{
+    ViewData["Title"] = "Iniciar sesión";
+    Layout = "_LayoutLogin";
+}
+
+<div class="card">
+    <div class="card-body login-card-body">
+        <p class="login-box-msg">Inicie sesión para continuar</p>
+
+        <form asp-action="Login" asp-route-returnUrl="@ViewData["ReturnUrl"]" method="post">
+            <div asp-validation-summary="ModelOnly" class="alert alert-danger py-2" role="alert"></div>
+
+            <label asp-for="Usuario" class="visually-hidden"></label>
+            <div class="input-group mb-1">
+                <input asp-for="Usuario" class="form-control" placeholder="Usuario o correo" autocomplete="username" autofocus />
+                <div class="input-group-text"><span class="bi bi-person"></span></div>
+            </div>
+            <span asp-validation-for="Usuario" class="text-danger small d-block mb-2"></span>
+
+            <label asp-for="Contrasena" class="visually-hidden"></label>
+            <div class="input-group mb-1">
+                <input asp-for="Contrasena" class="form-control" placeholder="Contraseña" autocomplete="current-password" />
+                <div class="input-group-text"><span class="bi bi-lock-fill"></span></div>
+            </div>
+            <span asp-validation-for="Contrasena" class="text-danger small d-block mb-2"></span>
+
+            <div class="row align-items-center">
+                <div class="col-7">
+                    <div class="form-check">
+                        <input asp-for="Recordarme" class="form-check-input" />
+                        <label asp-for="Recordarme" class="form-check-label"></label>
+                    </div>
+                </div>
+                <div class="col-5 d-grid">
+                    <button type="submit" class="btn btn-primary">Ingresar</button>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+
+@section Scripts {
+    <partial name="_ValidationScriptsPartial" />
+}
+```
+
+- `asp-validation-summary="ModelOnly"` muestra los errores generales, como "Usuario o contraseña incorrectos".
+- `asp-validation-for` muestra el error de cada campo.
+- `_ValidationScriptsPartial` (incluida en la plantilla) carga jQuery Validation para validar en el navegador.
+- `autocomplete="username"` y `autocomplete="current-password"` ayudan a los gestores de contraseñas.
+
+## 11.7 `Views/Cuenta/AccesoDenegado.cshtml`
+
+Se muestra cuando alguien con sesión intenta entrar a algo que su rol no permite. Lo usaremos en la parte 2.5.
+
+```html
+@{
+    ViewData["Title"] = "Acceso denegado";
+}
+
+<div class="card card-outline card-danger">
+    <div class="card-body text-center py-5">
+        <i class="bi bi-shield-x text-danger display-4"></i>
+        <h3 class="mt-3">No tiene permiso para ver esta página</h3>
+        <p class="text-secondary">Si cree que es un error, contacte al administrador del sistema.</p>
+        <a asp-controller="Home" asp-action="Index" class="btn btn-primary">Volver al inicio</a>
+    </div>
+</div>
+```
+
+## 11.8 Menú del usuario en `Views/Shared/_Navbar.cshtml`
+
+Reemplazar el `<li>` que dice "Invitado" por:
+
+```html
+<li class="nav-item dropdown">
+    <a class="nav-link dropdown-toggle" href="#" data-bs-toggle="dropdown" aria-expanded="false">
+        <i class="bi bi-person-circle me-1"></i> @User.Identity?.Name
+    </a>
+    <ul class="dropdown-menu dropdown-menu-end">
+        <li>
+            <form asp-controller="Cuenta" asp-action="Logout" method="post">
+                <button type="submit" class="dropdown-item">
+                    <i class="bi bi-box-arrow-right me-2"></i> Cerrar sesión
+                </button>
+            </form>
+        </li>
+    </ul>
+</li>
+```
+
+**El logout es un formulario POST, no un enlace.** Un enlace GET podría dispararse desde otra web (por ejemplo, con una imagen cuyo `src` apunte a `/Cuenta/Logout`) y cerrar la sesión sin que el usuario lo pida. El tag helper `<form>` agrega solo el **token antifalsificación**.
+
+## 11.9 El administrador inicial: `Seguridad/InicializadorSeguridad.cs`
+
+```csharp
+using CMS.Domain.Entities;
+using Microsoft.AspNetCore.Identity;
+
+namespace CMS.Web.Seguridad;
+
+public static class InicializadorSeguridad
+{
+    public const string RolAdministrador = "Administrador";
+
+    public static async Task CrearAdministradorAsync(IServiceProvider servicios)
+    {
+        await using var scope = servicios.CreateAsyncScope();
+        var proveedor = scope.ServiceProvider;
+
+        var configuracion = proveedor.GetRequiredService<IConfiguration>();
+        var logger = proveedor.GetRequiredService<ILogger<Program>>();
+        var userManager = proveedor.GetRequiredService<UserManager<Usuario>>();
+
+        var seccion = configuracion.GetSection("AdministradorInicial");
+        var nombreUsuario = seccion["NombreUsuario"];
+        var contrasena = seccion["Contrasena"];
+
+        if (string.IsNullOrWhiteSpace(nombreUsuario) || string.IsNullOrWhiteSpace(contrasena))
+        {
+            logger.LogWarning("No se configuró 'AdministradorInicial'. No se creará el administrador.");
+            return;
+        }
+
+        if (await userManager.FindByNameAsync(nombreUsuario) is not null)
+            return;
+
+        var administrador = new Usuario
+        {
+            NombreUsuario = nombreUsuario,
+            Correo = seccion["Correo"] ?? string.Empty,
+            NombreCompleto = seccion["NombreCompleto"] ?? "Administrador",
+            CorreoConfirmado = true,
+            CreadoPor = "sistema"
+        };
+
+        var resultado = await userManager.CreateAsync(administrador, contrasena);
+        if (!resultado.Succeeded)
+        {
+            logger.LogError("No se pudo crear el administrador: {Errores}",
+                string.Join(" ", resultado.Errors.Select(e => e.Description)));
+            return;
+        }
+
+        await userManager.AddToRoleAsync(administrador, RolAdministrador);
+        logger.LogInformation("Administrador '{Usuario}' creado.", nombreUsuario);
+    }
+}
+```
+
+- Si el administrador ya existe, no hace nada. Se puede ejecutar en cada arranque.
+- `CreateAsync(usuario, contraseña)` aplica las reglas de contraseña, genera el hash y el `SecurityStamp`, y llama a nuestro `UsuarioStore`.
+- **`CreateAsyncScope` con `await using`**: los servicios *scoped*, como `DbSession`, solo existen dentro de un *scope*. En una petición web el scope lo crea ASP.NET; al arrancar hay que crearlo a mano, y liberarlo de forma asíncrona.
+
+## 11.10 Configuración y User Secrets
+
+En `appsettings.json`, agregar la sección **sin la contraseña**:
+
+```json
+"AdministradorInicial": {
+  "NombreUsuario": "admin",
+  "Correo": "admin@cms.local",
+  "NombreCompleto": "Administrador del sistema"
+},
+```
+
+**La contraseña nunca va en el repositorio.** Para desarrollo se usa **User Secrets**, un archivo `secrets.json` que vive en el perfil de Windows (`%APPDATA%\Microsoft\UserSecrets\…`), fuera de la carpeta del proyecto:
+
+1. Clic derecho en `CMS.Web` > **Administrar secretos de usuario**.
+2. Escribir una contraseña propia que cumpla las reglas: 8 caracteres o más, con mayúscula, minúscula y número.
+
+```json
+{
+  "AdministradorInicial": {
+    "Contrasena": "UnaContraseñaSegura2026"
+  }
+}
+```
+
+En desarrollo, ASP.NET combina `appsettings.json` con los secretos, así que `AdministradorInicial:Contrasena` queda disponible para la configuración. Visual Studio agrega un `<UserSecretsId>` al `.csproj`: eso **sí** se sube, porque es solo un identificador.
+
+## 11.11 `Program.cs` completo
+
+```csharp
+using CMS.Application;
+using CMS.Domain.Entities;
+using CMS.Infrastructure;
+using CMS.Infrastructure.Identity;
+using CMS.Web.Seguridad;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Authorization;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddControllersWithViews(opciones =>
+{
+    // Todo el panel exige sesión iniciada, salvo lo marcado con [AllowAnonymous].
+    opciones.Filters.Add(new AuthorizeFilter());
+    // Todo POST debe traer el token antifalsificación.
+    opciones.Filters.Add(new AutoValidateAntiforgeryTokenAttribute());
+});
+
+var connectionString = builder.Configuration.GetConnectionString("CmsDb")
+    ?? throw new InvalidOperationException("Falta la cadena de conexión 'CmsDb'.");
+
+builder.Services.AddApplication();
+builder.Services.AddInfrastructure(connectionString);
+
+builder.Services
+    .AddIdentity<Usuario, Rol>(opciones =>
+    {
+        opciones.Password.RequiredLength = 8;
+        opciones.Password.RequireNonAlphanumeric = false;
+        opciones.User.RequireUniqueEmail = true;
+        opciones.Lockout.MaxFailedAccessAttempts = 5;
+        opciones.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
+    })
+    .AddUserStore<UsuarioStore>()
+    .AddRoleStore<RolStore>()
+    .AddDefaultTokenProviders();
+
+builder.Services.ConfigureApplicationCookie(opciones =>
+{
+    opciones.LoginPath = "/Cuenta/Login";
+    opciones.LogoutPath = "/Cuenta/Logout";
+    opciones.AccessDeniedPath = "/Cuenta/AccesoDenegado";
+    opciones.Cookie.Name = "CMS.Sesion";
+    opciones.ExpireTimeSpan = TimeSpan.FromHours(8);
+    opciones.SlidingExpiration = true;
+});
+
+var app = builder.Build();
+
+if (!app.Environment.IsDevelopment())
+{
+    app.UseExceptionHandler("/Home/Error");
+    app.UseHsts();
+}
+
+app.UseHttpsRedirection();
+app.UseRouting();
+
+app.UseAuthentication();
+app.UseAuthorization();
+
+app.MapStaticAssets();
+
+app.MapControllerRoute(
+    name: "default",
+    pattern: "{controller=Home}/{action=Index}/{id?}")
+    .WithStaticAssets();
+
+await InicializadorSeguridad.CrearAdministradorAsync(app.Services);
+
+app.Run();
+```
+
+Lo nuevo:
+
+- **`AuthorizeFilter` global:** todas las acciones exigen sesión, salvo las marcadas con `[AllowAnonymous]`. Es más seguro que recordar poner `[Authorize]` en cada controlador nuevo.
+- **`AutoValidateAntiforgeryTokenAttribute` global:** todo POST, PUT o DELETE debe traer el token antifalsificación. Protege contra CSRF, es decir, que otra web envíe formularios en nombre del usuario.
+- **`ConfigureApplicationCookie`:** rutas propias en español, nombre de la cookie y una sesión de 8 horas que se renueva con la actividad (`SlidingExpiration`).
+- **`UseAuthentication()` antes de `UseAuthorization()`:** primero se identifica al usuario leyendo la cookie, y después se decide si puede entrar. El orden importa.
+- **`await InicializadorSeguridad.CrearAdministradorAsync(...)`** antes de `app.Run()`.
+
+En `HomeController`, agregar `[AllowAnonymous]` a la acción `Error` (con `using Microsoft.AspNetCore.Authorization;`): si falla algo, la página de error tiene que poder mostrarse aunque no haya sesión.
+
+## 11.12 Verificación
+
+1. Ejecutar (`F5`). En **Salida** debe aparecer `Administrador 'admin' creado.` la primera vez.
+2. El navegador abre el login (fue redirigido desde `/`). Entrar con `admin` y la contraseña de los secretos: aparece el panel, con **admin** en la barra superior.
+3. **Cerrar sesión** desde el menú: vuelve al login.
+4. Probar el bloqueo: 5 contraseñas incorrectas seguidas deben mostrar el mensaje de cuenta bloqueada. En SQL:
+
+```sql
+SELECT NombreUsuario, IntentosFallidos, FinBloqueo FROM seg.Usuario;
+EXEC seg.usp_UsuarioRol_ListarRoles @UsuarioId = 1;   -- Administrador
+```
+
+Para desbloquear antes de los 15 minutos durante las pruebas:
+
+```sql
+UPDATE seg.Usuario SET FinBloqueo = NULL, IntentosFallidos = 0 WHERE NombreUsuario = N'admin';
+```
+
+5. Commit: `Agrega inicio y cierre de sesión con administrador inicial`. Antes, revisar que **no** se suba ningún archivo con la contraseña.
+
+Siguiente parte (2.5): CRUD de usuarios con DataTables, Mapster, FluentValidation y SweetAlert2.

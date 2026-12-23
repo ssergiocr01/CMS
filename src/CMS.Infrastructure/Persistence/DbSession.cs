@@ -3,7 +3,7 @@ using System.Data;
 
 namespace CMS.Infrastructure.Persistence
 {
-    public sealed class DbSession : IAsyncDisposable
+    public sealed class DbSession : IDisposable, IAsyncDisposable
     {
         private readonly string _connectionString;
         private SqlConnection? _connection;
@@ -23,6 +23,12 @@ namespace CMS.Infrastructure.Persistence
                 await _connection.OpenAsync(ct);
 
             return _connection;
+        }
+
+        public void Dispose()
+        {
+            Transaction?.Dispose();
+            _connection?.Dispose();
         }
 
         public async ValueTask DisposeAsync()

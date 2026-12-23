@@ -2,12 +2,21 @@ using CMS.Application;
 using CMS.Domain.Entities;
 using CMS.Infrastructure;
 using CMS.Infrastructure.Identity;
+using CMS.Web.Seguridad;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Authorization;
 
 var builder = WebApplication.CreateBuilder(args);
 
 // Add services to the container.
-builder.Services.AddControllersWithViews();
+builder.Services.AddControllersWithViews(opciones =>
+{
+    // Todo el panel exige sesión iniciada, salvo lo marcado con [AllowAnonymous].
+    opciones.Filters.Add(new AuthorizeFilter());
+    // Todo POST debe traer el token antifalsificación.
+    opciones.Filters.Add(new AutoValidateAntiforgeryTokenAttribute());
+});
 
 var connectionString = builder.Configuration.GetConnectionString("CmsDb")
     ?? throw new InvalidOperationException("Falta la cadena de conexión 'CmsDb'.");
@@ -28,6 +37,16 @@ builder.Services
     .AddRoleStore<RolStore>()
     .AddDefaultTokenProviders();
 
+builder.Services.ConfigureApplicationCookie(opciones =>
+{
+    opciones.LoginPath = "/Cuenta/Login";
+    opciones.LogoutPath = "/Cuenta/Logout";
+    opciones.AccessDeniedPath = "/Cuenta/AccesoDenegado";
+    opciones.Cookie.Name = "CMS.Sesion";
+    opciones.ExpireTimeSpan = TimeSpan.FromHours(8);
+    opciones.SlidingExpiration = true;
+});
+
 var app = builder.Build();
 
 // Configure the HTTP request pipeline.
@@ -41,6 +60,7 @@ if (!app.Environment.IsDevelopment())
 app.UseHttpsRedirection();
 app.UseRouting();
 
+app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapStaticAssets();
@@ -50,5 +70,6 @@ app.MapControllerRoute(
     pattern: "{controller=Home}/{action=Index}/{id?}")
     .WithStaticAssets();
 
+await InicializadorSeguridad.CrearAdministradorAsync(app.Services);
 
 app.Run();

@@ -1,0 +1,45 @@
+﻿@model CMS.Web.Models.Cuenta.LoginViewModel
+@{
+    ViewData["Title"] = "Iniciar sesión";
+    Layout = "_LayoutLogin";
+}
+
+<div class="card">
+    <div class="card-body login-card-body">
+        <p class="login-box-msg">Inicie sesión para continuar</p>
+
+        <form asp-action="Login" asp-route-returnUrl="@ViewData["ReturnUrl"]" method="post">
+            <div asp-validation-summary="ModelOnly" class="alert alert-danger py-2" role="alert"></div>
+
+            <label asp-for="Usuario" class="visually-hidden"></label>
+            <div class="input-group mb-1">
+                <input asp-for="Usuario" class="form-control" placeholder="Usuario o correo" autocomplete="username" autofocus />
+                <div class="input-group-text"><span class="bi bi-person"></span></div>
+            </div>
+            <span asp-validation-for="Usuario" class="text-danger small d-block mb-2"></span>
+
+            <label asp-for="Contrasena" class="visually-hidden"></label>
+            <div class="input-group mb-1">
+                <input asp-for="Contrasena" class="form-control" placeholder="Contraseña" autocomplete="current-password" />
+                <div class="input-group-text"><span class="bi bi-lock-fill"></span></div>
+            </div>
+            <span asp-validation-for="Contrasena" class="text-danger small d-block mb-2"></span>
+
+            <div class="row align-items-center">
+                <div class="col-7">
+                    <div class="form-check">
+                        <input asp-for="Recordarme" class="form-check-input" />
+                        <label asp-for="Recordarme" class="form-check-label"></label>
+                    </div>
+                </div>
+                <div class="col-5 d-grid">
+                    <button type="submit" class="btn btn-primary">Ingresar</button>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+
+@section Scripts {
+    <partial name="_ValidationScriptsPartial" />
+}
