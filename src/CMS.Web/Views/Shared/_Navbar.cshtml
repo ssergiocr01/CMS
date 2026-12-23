@@ -14,11 +14,14 @@
             <li class="nav-item">
                 <a class="nav-link" href="#" data-lte-toggle="fullscreen"
                    aria-label="Pantalla completa">
-                    <i data-lte-icon="maximize" class="bi bi-arrows-fullscreen"></i> <i data-lte-icon="minimize" class="bi bi-fullscreen-exit" style="display: none"></i>
+                    <i data-lte-icon="maximize" class="bi bi-arrows-fullscreen"></i>
+                    <i data-lte-icon="minimize" class="bi bi-fullscreen-exit" style="display: none"></i>
                 </a>
             </li>
             <li class="nav-item dropdown">
-                <a class="nav-link dropdown-toggle" href="#" data-bs-toggle="dropdown" aria-expanded="false"></a>
+                <a class="nav-link dropdown-toggle" href="#" data-bs-toggle="dropdown" aria-expanded="false">
+                    <i class="bi bi-person-circle me-1"></i> @User.Identity?.Name
+                </a>
                 <ul class="dropdown-menu dropdown-menu-end">
                     <li>
                         <form asp-controller="Cuenta" asp-action="Logout" method="post">

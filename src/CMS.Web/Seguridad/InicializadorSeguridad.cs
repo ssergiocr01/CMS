@@ -26,7 +26,7 @@ namespace CMS.Web.Seguridad
                 return;
             }
 
-            if (await userManager.FindByEmailAsync(nombreUsuario) is not null)
+            if (await userManager.FindByNameAsync(nombreUsuario) is not null)
                 return;
 
             var administrador = new Usuario
