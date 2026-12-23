@@ -13,7 +13,7 @@ namespace CMS.Domain.Entities
         public string? PasswordHash { get; set; }
         public string? SecurityStamp { get; set; }
         public string? ConcurrencyStamp { get; set; } = Guid.NewGuid().ToString();
-        public bool BloqueoHabilitado { get; set; }
+        public bool BloqueoHabilitado { get; set; } = true;
         public DateTimeOffset? FinBloqueo { get; set; }
         public int IntentosFallidos { get; set; }
     }
